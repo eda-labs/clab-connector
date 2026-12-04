@@ -183,6 +183,54 @@ clab-connector integrate \
 > [!NOTE]
 > When SR Linux and SR OS nodes are onboarded, the connector creates the `admin` user with default passwords of `NokiaSrl1!` for SR Linux and `NokiaSros1!` for SROS.
 
+#### Integrate a clabernetes (c9s) lab with EDA
+
+A lab that runs in Kubernetes with [clabernetes](https://containerlab.dev/manual/clabernetes/)
+has no `topology-data.json` file. Pass the namespace of the lab instead, and the connector
+reads the lab's nodes and links from the cluster:
+
+```
+clab-connector integrate \
+  --c9s-namespace my-lab \
+  --eda-url https://eda.example.com
+```
+
+`remove`, `check-sync` and `generate-crs` accept the same options in place of
+`--topology-data`.
+
+| Option            | Required | Default         | Description                                                    |
+|-------------------|----------|-----------------|----------------------------------------------------------------|
+| `--c9s-namespace` | Yes      | None            | Namespace of the c9s lab                                       |
+| `--c9s-topology`  | No       | None            | Name of the c9s Topology, when the namespace holds more than one |
+| `--c9s-context`   | No       | Current context | kubeconfig context of the lab's cluster, when EDA runs elsewhere |
+
+The lab has to meet these requirements:
+
+- **Management addresses:** EDA configures the address it dials as the node's management
+  address, so every node must be exposed at its own management address. Set
+  `expose.useNodeMgmtIpv4Address: true` on the c9s Topology and use a management subnet
+  (`mgmt.ipv4-subnet`) inside the LoadBalancer address pool. The connector stops with an
+  error when a node's LoadBalancer address differs from its management address.
+- **Ports:** EDA onboards SR Linux on TCP port 50052 and manages it on TCP port 57410. If
+  your c9s version does not expose both by default, add them to the node's `ports`. SR OS
+  nodes use SSH (22) and gNMI (57400), which c9s exposes by default.
+
+The Service address of a c9s node does not answer ping. For a c9s lab the connector
+checks instead that each node accepts a TCP connection from the EDA toolbox.
+
+SR OS nodes behave differently from SR Linux nodes in two ways:
+
+- **Readiness:** c9s checks an SR-SIM node over NETCONF, which EDA's configuration disables.
+  An onboarded SR-SIM node is therefore reported `notready` by c9s while it works. Use a c9s
+  version that keeps a not-ready node reachable at its exposed address. Otherwise EDA
+  cannot open new connections to the node.
+- **Restarts:** a restarted Pod boots the node with its default configuration, unless the
+  lab uses c9s persistence. EDA onboards an SR Linux node again on its own. For an SR OS
+  node, run `integrate` again.
+
+> [!NOTE]
+> c9s labs have been validated with SR Linux and SR-SIM (`nokia_srsim`) nodes.
+
 #### Remove Containerlab Integration from EDA
 
 Remove the previously integrated Containerlab topology from EDA:

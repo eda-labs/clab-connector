@@ -3,7 +3,7 @@
 import logging
 import os
 
-from clab_connector.models.topology import parse_topology_file
+from clab_connector.models.topology import Topology, parse_topology_file
 from clab_connector.utils import helpers
 from clab_connector.utils.constants import EDA_SYSTEM_NAMESPACE, SUBSTEP_INDENT
 
@@ -30,18 +30,19 @@ class ManifestGenerator:
 
     def __init__(
         self,
-        topology_file: str,
+        topology_file: str | None,
         output: str | None = None,
         separate: bool = False,
         skip_edge_intfs: bool = False,
         namespace: str | None = None,
         edge_encapsulation: str | None = None,
         isl_encapsulation: str | None = None,
+        topology: Topology | None = None,
     ):
         """
         Parameters
         ----------
-        topology_file : str
+        topology_file : str | None
             Path to the containerlab topology JSON file.
         output : str
             If separate is False: path to the combined output file.
@@ -55,6 +56,8 @@ class ManifestGenerator:
         namespace : str | None
             Optional namespace override. Defaults to deriving the namespace from
             the topology name.
+        topology : Topology | None
+            An already parsed topology to use instead of topology_file.
         """
         self.topology_file = topology_file
         self.output = output
@@ -63,15 +66,16 @@ class ManifestGenerator:
         self.namespace_override = namespace
         self.edge_encapsulation = edge_encapsulation
         self.isl_encapsulation = isl_encapsulation
-        self.topology = None
+        self.topology = topology
         # Dictionary mapping category name to a list of YAML document strings.
         self.cr_groups = {}
 
     def generate(self):
         """Parse the topology and generate the CR YAML documents grouped by category."""
-        self.topology = parse_topology_file(
-            self.topology_file, namespace=self.namespace_override
-        )
+        if self.topology is None:
+            self.topology = parse_topology_file(
+                self.topology_file, namespace=self.namespace_override
+            )
         namespace = self.topology.namespace
         logger.info(
             "Generating manifests for namespace: %s%s",

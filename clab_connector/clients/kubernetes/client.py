@@ -10,6 +10,7 @@ import yaml
 import kubernetes as k8s
 from clab_connector.clients.eda.http_client import should_bypass_proxy
 from clab_connector.utils.constants import SUBSTEP_INDENT
+from clab_connector.utils.exceptions import ClabConnectorError
 from kubernetes import config
 from kubernetes.client import configuration
 from kubernetes.client.rest import ApiException
@@ -20,6 +21,9 @@ k8s_client = k8s.client
 
 HTTP_STATUS_CONFLICT = 409
 HTTP_STATUS_NOT_FOUND = 404
+
+C9S_API_GROUP = "c9s.run"
+C9S_API_VERSION = "v1alpha1"
 
 logger = logging.getLogger(__name__)
 
@@ -147,6 +151,102 @@ def ping_from_toolbox(target_ip: str) -> bool:
     except ApiException as exc:
         logger.error(f"{SUBSTEP_INDENT}API error during ping: {exc}")
         return False
+
+
+def tcp_check_from_toolbox(target_ip: str, port: int, timeout: int = 5) -> bool:
+    """
+    Open a TCP connection to a target IP and port from the toolbox pod.
+
+    Parameters
+    ----------
+    target_ip : str
+        IP address to connect to.
+    port : int
+        TCP port to connect to.
+    timeout : int
+        Seconds to wait for the connection.
+
+    Returns
+    -------
+    bool
+        True if the connection is established, False otherwise.
+    """
+    logger.debug(f"Connecting to '{target_ip}:{port}' from the toolbox pod...")
+    toolbox_name = get_toolbox_pod()
+    core_api = k8s_client.CoreV1Api()
+    command = ["nc", "-z", "-w", str(timeout), target_ip, str(port)]
+    try:
+        resp = stream(
+            core_api.connect_get_namespaced_pod_exec,
+            name=toolbox_name,
+            namespace="eda-system",
+            command=command,
+            stderr=True,
+            stdin=False,
+            stdout=True,
+            tty=False,
+            _preload_content=False,
+        )
+        try:
+            resp.run_forever(timeout=timeout + 5)
+            return resp.returncode == 0
+        finally:
+            resp.close()
+    except ApiException as exc:
+        logger.error(f"{SUBSTEP_INDENT}API error during TCP check: {exc}")
+        return False
+
+
+def list_c9s_resources(
+    namespace: str, plural: str, context: str | None = None
+) -> list[dict]:
+    """
+    List clabernetes (c9s) resources of one kind in a namespace.
+
+    Parameters
+    ----------
+    namespace : str
+        Namespace of the c9s lab.
+    plural : str
+        Plural resource name, e.g. "nodes" or "links".
+    context : str | None
+        kubeconfig context of the cluster running the lab. Defaults to the
+        cluster the connector is already configured for.
+
+    Returns
+    -------
+    list[dict]
+        The resources found.
+
+    Raises
+    ------
+    ClabConnectorError
+        If the cluster does not serve the c9s API.
+    """
+    api_client = None
+    if context:
+        cfg = configuration.Configuration()
+        config.load_kube_config(context=context, client_configuration=cfg)
+        if cfg.host and should_bypass_proxy(cfg.host):
+            cfg.proxy = ""
+        api_client = k8s_client.ApiClient(configuration=cfg)
+
+    crd_api = k8s_client.CustomObjectsApi(api_client)
+    try:
+        result = crd_api.list_namespaced_custom_object(
+            group=C9S_API_GROUP,
+            version=C9S_API_VERSION,
+            namespace=namespace,
+            plural=plural,
+        )
+    except ApiException as exc:
+        if exc.status == HTTP_STATUS_NOT_FOUND:
+            raise ClabConnectorError(
+                f"The cluster does not serve {plural}.{C9S_API_GROUP}/{C9S_API_VERSION}. "
+                "Is clabernetes installed there?"
+            ) from exc
+        raise
+    return result.get("items", [])
 
 
 def apply_manifest(yaml_str: str, namespace: str = "eda-system") -> None:
