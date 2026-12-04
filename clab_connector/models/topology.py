@@ -35,6 +35,10 @@ class Topology:
         Path to the original containerlab file if available.
     namespace : str | None
         Optional namespace override to use instead of deriving from the topology name.
+    icmp_reachable : bool
+        Whether the node management addresses answer ping. False for labs whose
+        nodes are reached through Kubernetes Service addresses (clabernetes), which
+        answer on their exposed ports only.
     """
 
     def __init__(
@@ -47,6 +51,7 @@ class Topology:
         links,
         clab_file_path="",
         namespace: str | None = None,
+        icmp_reachable: bool = True,
     ):
         self.name = name
         self.mgmt_ipv4_subnet = mgmt_subnet
@@ -55,6 +60,7 @@ class Topology:
         self.nodes = nodes
         self.links = links
         self.clab_file_path = clab_file_path
+        self.icmp_reachable = icmp_reachable
         self._namespace_overridden = namespace is not None
         self.namespace = namespace or f"clab-{self.name}"
 
@@ -109,13 +115,25 @@ class Topology:
 
     def check_connectivity(self):
         """
-        Attempt to ping each node's management IP from the bootstrap server.
+        Check that each node's management IP is reachable from the bootstrap server.
+
+        Nodes are pinged, unless the topology is marked as not answering ping
+        (icmp_reachable is False). Then a TCP connection to each node's
+        reachability ports is attempted instead.
 
         Raises
         ------
         RuntimeError
-            If any node fails to respond to ping.
+            If any node is not reachable.
         """
+        if not self.icmp_reachable:
+            logger.info(
+                "Checking node reachability (TCP connects from EDA toolbox pod via Kubernetes API)..."
+            )
+            for node in self.nodes:
+                node.check_tcp_reachability()
+            return
+
         logger.info(
             "Checking node reachability (pings from EDA bootstrapserver pod via Kubernetes API)..."
         )
@@ -326,8 +344,30 @@ def parse_topology_file(path: str, namespace: str | None = None) -> Topology:
         If the file is not recognized as a containerlab topology.
     """
     logger.info(f"Parsing topology file '{path}'")
-    data = _load_topology_data(path)
+    return parse_topology_data(_load_topology_data(path), namespace=namespace)
 
+
+def parse_topology_data(data: dict, namespace: str | None = None) -> Topology:
+    """
+    Build a Topology object from containerlab topology data.
+
+    Parameters
+    ----------
+    data : dict
+        The content of a containerlab topology-data.json file.
+    namespace : str | None
+        Optional namespace override to use instead of deriving it from the topology name.
+
+    Returns
+    -------
+    Topology
+        A populated Topology object.
+
+    Raises
+    ------
+    ValueError
+        If the data is not recognized as a containerlab topology.
+    """
     if data.get("type") != "clab":
         raise ValueError("Not a valid containerlab topology file (missing 'type=clab')")
 

@@ -2,8 +2,12 @@
 
 import logging
 
-from clab_connector.clients.kubernetes.client import ping_from_toolbox
+from clab_connector.clients.kubernetes.client import (
+    ping_from_toolbox,
+    tcp_check_from_toolbox,
+)
 from clab_connector.utils import helpers
+from clab_connector.utils.constants import SUBSTEP_INDENT
 from clab_connector.utils.exceptions import ClabConnectorError
 
 logger = logging.getLogger(__name__)
@@ -90,6 +94,45 @@ class Node:
             msg = f"Ping to '{self.name}' ({self.mgmt_ipv4}) failed"
             logger.error(msg)
             raise RuntimeError(msg)
+
+    def get_reachability_ports(self) -> list[int]:
+        """
+        Return the TCP ports that show the node is reachable.
+
+        Used when the management address does not answer ping. The node counts
+        as reachable when one of the ports accepts a connection.
+
+        Returns
+        -------
+        list[int]
+            TCP port numbers, SSH by default.
+        """
+        return [22]
+
+    def check_tcp_reachability(self):
+        """
+        Attempt a TCP connection to the node from the EDA toolbox.
+
+        Returns
+        -------
+        bool
+            True if one of the node's reachability ports accepts a connection,
+            raises a RuntimeError otherwise.
+        """
+        ports = self.get_reachability_ports()
+        for port in ports:
+            if tcp_check_from_toolbox(self.mgmt_ipv4, port):
+                logger.info(
+                    f"{SUBSTEP_INDENT}TCP connection from toolbox to "
+                    f"{self.mgmt_ipv4}:{port} succeeded"
+                )
+                return True
+        msg = (
+            f"Node '{self.name}' ({self.mgmt_ipv4}) is not reachable on TCP "
+            f"port(s) {', '.join(str(port) for port in ports)}"
+        )
+        logger.error(msg)
+        raise RuntimeError(msg)
 
     def get_node_name(self, _topology):
         """

@@ -3,7 +3,7 @@
 import logging
 
 from clab_connector.clients.eda.client import EDAClient
-from clab_connector.models.topology import parse_topology_file
+from clab_connector.models.topology import Topology, parse_topology_file
 from clab_connector.utils.constants import SUBSTEP_INDENT
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,12 @@ class TopologyRemover:
         self.eda_client = eda_client
         self.topology = None
 
-    def run(self, topology_file, namespace_override: str | None = None):
+    def run(
+        self,
+        topology_file,
+        namespace_override: str | None = None,
+        topology: Topology | None = None,
+    ):
         """
         Parse the topology file and remove its associated namespace.
 
@@ -33,12 +38,14 @@ class TopologyRemover:
             The containerlab topology JSON file.
         namespace_override : str | None
             Optional namespace override to delete instead of the derived name.
+        topology : Topology | None
+            An already parsed topology to remove instead of topology_file.
 
         Returns
         -------
         None
         """
-        self.topology = parse_topology_file(
+        self.topology = topology or parse_topology_file(
             str(topology_file), namespace=namespace_override
         )
 

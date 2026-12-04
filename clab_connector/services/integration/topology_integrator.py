@@ -10,7 +10,7 @@ from clab_connector.clients.kubernetes.client import (
     update_namespace_description,
     wait_for_namespace,
 )
-from clab_connector.models.topology import parse_topology_file
+from clab_connector.models.topology import Topology, parse_topology_file
 from clab_connector.services.integration.ceos_post_integration import prepare_ceos_node
 from clab_connector.services.integration.sros_post_integration import prepare_sros_node
 from clab_connector.services.status.node_sync_checker import NodeSyncChecker
@@ -51,6 +51,7 @@ class TopologyIntegrator:
         namespace_override: str | None = None,
         edge_encapsulation: str | None = None,
         isl_encapsulation: str | None = None,
+        topology: Topology | None = None,
     ):
         """
         Parse the topology, run connectivity checks, and create EDA resources.
@@ -64,6 +65,8 @@ class TopologyIntegrator:
             integration.
         namespace_override : str | None
             Optional namespace override to use instead of the derived name.
+        topology : Topology | None
+            An already parsed topology to integrate instead of topology_file.
 
         Returns
         -------
@@ -79,7 +82,7 @@ class TopologyIntegrator:
         logger.info("Parsing topology for integration")
         self.edge_encapsulation = edge_encapsulation
         self.isl_encapsulation = isl_encapsulation
-        self.topology = parse_topology_file(
+        self.topology = topology or parse_topology_file(
             str(topology_file), namespace=namespace_override
         )
 

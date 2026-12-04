@@ -5,7 +5,7 @@ from collections.abc import Callable
 from enum import StrEnum
 from functools import wraps
 from pathlib import Path
-from typing import Annotated, ParamSpec, TypeVar
+from typing import ParamSpec, TypeVar
 
 import typer
 import urllib3
@@ -23,7 +23,8 @@ from clab_connector.cli.versioning import (
     get_upgrade_notice,
     is_newer_version,
 )
-from clab_connector.models.topology import parse_topology_file
+from clab_connector.models.c9s import parse_c9s_topology
+from clab_connector.models.topology import Topology, parse_topology_file
 from clab_connector.services.export.topology_exporter import TopologyExporter
 from clab_connector.services.integration.topology_integrator import (
     TopologyIntegrator,
@@ -31,6 +32,7 @@ from clab_connector.services.integration.topology_integrator import (
 from clab_connector.services.manifest.manifest_generator import ManifestGenerator
 from clab_connector.services.removal.topology_remover import TopologyRemover
 from clab_connector.services.status.node_sync_checker import NodeSyncChecker
+from clab_connector.utils.exceptions import ClabConnectorError
 from clab_connector.utils.logging_config import setup_logging
 
 # Disable urllib3 warnings (optional)
@@ -150,31 +152,83 @@ def complete_eda_url(
     return []
 
 
+topology_data_option = typer.Option(
+    None,
+    "--topology-data",
+    "-t",
+    help="Path to containerlab topology JSON file",
+    exists=True,
+    file_okay=True,
+    dir_okay=False,
+    readable=True,
+    shell_complete=complete_json_files,
+)
+
+c9s_namespace_option = typer.Option(
+    None,
+    "--c9s-namespace",
+    help="Namespace of a clabernetes (c9s) lab to read instead of a topology JSON file",
+)
+
+c9s_topology_option = typer.Option(
+    None,
+    "--c9s-topology",
+    help="Name of the c9s Topology, when the namespace holds more than one",
+)
+
+c9s_context_option = typer.Option(
+    None,
+    "--c9s-context",
+    help="kubeconfig context of the cluster running the c9s lab (default: current)",
+)
+
+
+def read_c9s_topology(
+    topology_data: Path | None,
+    c9s_namespace: str | None,
+    c9s_topology: str | None = None,
+    c9s_context: str | None = None,
+    namespace_override: str | None = None,
+    require_addresses: bool = True,
+) -> Topology | None:
+    """Return the topology of the selected c9s lab.
+
+    Returns None when a containerlab topology file is the topology source.
+    """
+
+    if (topology_data is None) == (c9s_namespace is None):
+        raise ClabConnectorError(
+            "Provide either --topology-data or --c9s-namespace as the topology source"
+        )
+    if c9s_namespace is None:
+        if c9s_topology or c9s_context:
+            raise ClabConnectorError(
+                "--c9s-topology and --c9s-context require --c9s-namespace"
+            )
+        return None
+    return parse_c9s_topology(
+        c9s_namespace,
+        c9s_topology=c9s_topology,
+        context=c9s_context,
+        namespace=namespace_override,
+        require_addresses=require_addresses,
+    )
+
+
 @app.command(name="integrate", help="Integrate containerlab with EDA")
 @with_cli_lifecycle
 def integrate_cmd(  # noqa: PLR0913, PLR0917
-    topology_data: Annotated[
-        Path,
-        typer.Option(
-            "--topology-data",
-            "-t",
-            help="Path to containerlab topology JSON file",
-            exists=True,
-            file_okay=True,
-            dir_okay=False,
-            readable=True,
-            shell_complete=complete_json_files,
-        ),
-    ],
-    eda_url: Annotated[
-        str,
-        typer.Option(
-            "--eda-url",
-            "-e",
-            help="EDA deployment URL (hostname or IP)",
-            shell_complete=complete_eda_url,
-        ),
-    ],
+    topology_data: Path | None = topology_data_option,
+    c9s_namespace: str | None = c9s_namespace_option,
+    c9s_topology: str | None = c9s_topology_option,
+    c9s_context: str | None = c9s_context_option,
+    eda_url: str = typer.Option(
+        ...,
+        "--eda-url",
+        "-e",
+        help="EDA deployment URL (hostname or IP)",
+        shell_complete=complete_eda_url,
+    ),
     eda_user: str = typer.Option(
         "admin", "--eda-user", help="EDA username (realm='eda')"
     ),
@@ -234,6 +288,9 @@ def integrate_cmd(  # noqa: PLR0913, PLR0917
 
     args = Args()
     args.topology_data = topology_data
+    args.c9s_namespace = c9s_namespace
+    args.c9s_topology = c9s_topology
+    args.c9s_context = c9s_context
     args.eda_url = eda_url
     args.eda_user = eda_user
     args.eda_password = eda_password
@@ -255,6 +312,13 @@ def integrate_cmd(  # noqa: PLR0913, PLR0917
         args.isl_encapsulation = None
 
     def execute_integration(a):
+        topology = read_c9s_topology(
+            a.topology_data,
+            a.c9s_namespace,
+            a.c9s_topology,
+            a.c9s_context,
+            a.namespace_override,
+        )
         eda_client = create_eda_client(
             eda_url=a.eda_url,
             eda_user=a.eda_user,
@@ -272,6 +336,7 @@ def integrate_cmd(  # noqa: PLR0913, PLR0917
         )
         integrator.run(
             topology_file=a.topology_data,
+            topology=topology,
             skip_edge_intfs=a.skip_edge_intfs,
             namespace_override=a.namespace_override,
             edge_encapsulation=a.edge_encapsulation,
@@ -288,19 +353,10 @@ def integrate_cmd(  # noqa: PLR0913, PLR0917
 @app.command(name="remove", help="Remove containerlab integration from EDA")
 @with_cli_lifecycle
 def remove_cmd(
-    topology_data: Annotated[
-        Path,
-        typer.Option(
-            "--topology-data",
-            "-t",
-            help="Path to containerlab topology JSON file",
-            exists=True,
-            file_okay=True,
-            dir_okay=False,
-            readable=True,
-            shell_complete=complete_json_files,
-        ),
-    ],
+    topology_data: Path | None = topology_data_option,
+    c9s_namespace: str | None = c9s_namespace_option,
+    c9s_topology: str | None = c9s_topology_option,
+    c9s_context: str | None = c9s_context_option,
     eda_url: str = typer.Option(..., "--eda-url", "-e", help="EDA deployment hostname"),
     eda_user: str = typer.Option(
         "admin", "--eda-user", help="EDA username (realm='eda')"
@@ -342,6 +398,9 @@ def remove_cmd(
 
     args = Args()
     args.topology_data = topology_data
+    args.c9s_namespace = c9s_namespace
+    args.c9s_topology = c9s_topology
+    args.c9s_context = c9s_context
     args.eda_url = eda_url
     args.eda_user = eda_user
     args.eda_password = eda_password
@@ -352,6 +411,14 @@ def remove_cmd(
     args.verify = verify
 
     def execute_removal(a):
+        topology = read_c9s_topology(
+            a.topology_data,
+            a.c9s_namespace,
+            a.c9s_topology,
+            a.c9s_context,
+            a.namespace_override,
+            require_addresses=False,
+        )
         eda_client = create_eda_client(
             eda_url=a.eda_url,
             eda_user=a.eda_user,
@@ -363,7 +430,9 @@ def remove_cmd(
         )
         remover = TopologyRemover(eda_client)
         remover.run(
-            topology_file=a.topology_data, namespace_override=a.namespace_override
+            topology_file=a.topology_data,
+            namespace_override=a.namespace_override,
+            topology=topology,
         )
 
     try:
@@ -413,19 +482,10 @@ def export_lab_cmd(
 )
 @with_cli_lifecycle
 def generate_crs_cmd(
-    topology_data: Annotated[
-        Path,
-        typer.Option(
-            "--topology-data",
-            "-t",
-            help="Path to containerlab topology JSON file",
-            exists=True,
-            file_okay=True,
-            dir_okay=False,
-            readable=True,
-            shell_complete=complete_json_files,
-        ),
-    ],
+    topology_data: Path | None = topology_data_option,
+    c9s_namespace: str | None = c9s_namespace_option,
+    c9s_topology: str | None = c9s_topology_option,
+    c9s_context: str | None = c9s_context_option,
     output_file: str | None = typer.Option(
         None,
         "--output",
@@ -466,7 +526,14 @@ def generate_crs_cmd(
 
     try:
         generator = ManifestGenerator(
-            str(topology_data),
+            str(topology_data) if topology_data else None,
+            topology=read_c9s_topology(
+                topology_data,
+                c9s_namespace,
+                c9s_topology,
+                c9s_context,
+                namespace_override,
+            ),
             output=output_file,
             separate=separate,
             skip_edge_intfs=skip_edge_intfs,
@@ -493,29 +560,18 @@ def generate_crs_cmd(
 
 @app.command(name="check-sync", help="Check synchronization status of nodes in EDA")
 @with_cli_lifecycle
-def check_sync_cmd(
-    topology_data: Annotated[
-        Path,
-        typer.Option(
-            "--topology-data",
-            "-t",
-            help="Path to containerlab topology JSON file",
-            exists=True,
-            file_okay=True,
-            dir_okay=False,
-            readable=True,
-            shell_complete=complete_json_files,
-        ),
-    ],
-    eda_url: Annotated[
-        str,
-        typer.Option(
-            "--eda-url",
-            "-e",
-            help="EDA deployment URL (hostname or IP)",
-            shell_complete=complete_eda_url,
-        ),
-    ],
+def check_sync_cmd(  # noqa: PLR0913, PLR0917
+    topology_data: Path | None = topology_data_option,
+    c9s_namespace: str | None = c9s_namespace_option,
+    c9s_topology: str | None = c9s_topology_option,
+    c9s_context: str | None = c9s_context_option,
+    eda_url: str = typer.Option(
+        ...,
+        "--eda-url",
+        "-e",
+        help="EDA deployment URL (hostname or IP)",
+        shell_complete=complete_eda_url,
+    ),
     eda_user: str = typer.Option(
         "admin", "--eda-user", help="EDA username (realm='eda')"
     ),
@@ -560,7 +616,14 @@ def check_sync_cmd(
 
     try:
         # Parse topology to get node names
-        topology = parse_topology_file(str(topology_data), namespace=namespace_override)
+        topology = read_c9s_topology(
+            topology_data,
+            c9s_namespace,
+            c9s_topology,
+            c9s_context,
+            namespace_override,
+            require_addresses=False,
+        ) or parse_topology_file(str(topology_data), namespace=namespace_override)
         node_names = [node.get_node_name(topology) for node in topology.nodes]
         namespace = topology.namespace
 

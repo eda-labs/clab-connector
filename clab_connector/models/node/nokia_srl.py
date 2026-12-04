@@ -24,6 +24,7 @@ class NokiaSRLinuxNode(Node):
     SRL_PASSWORD = "NokiaSrl1!"
     NODE_TYPE = "srlinux"
     GNMI_PORT = "57410"
+    DISCOVERY_PORT = "50052"
     VERSION_PATH = ".system.information.version"
     YANG_PATH = "https://eda-asvr.eda-system.svc/eda-system/clab-schemaprofiles/{artifact_name}/{filename}"
     SRL_IMAGE = "eda-system/srlimages/srlinux-{version}-bin/srlinux.bin"
@@ -177,6 +178,15 @@ class NokiaSRLinuxNode(Node):
             "releases/download/nokia-srl-26.7.3/srlinux-26.7.3-357.zip"
         ),
     }
+
+    def get_reachability_ports(self) -> list[int]:
+        """
+        Return the ports EDA dials on an SR Linux node.
+
+        A node answers on the discovery port until EDA has onboarded it and on
+        the management port afterwards.
+        """
+        return [int(self.DISCOVERY_PORT), int(self.GNMI_PORT)]
 
     def get_default_node_type(self):
         """
